@@ -1,0 +1,84 @@
+{
+    "\ud83c\udfa9 Sheriff Justin to the Rescue \ud83e\udd20 \uff5c + More Cartoon for Kids @justintime-official.mp4": [
+        {
+            "name": "Sammy The Kid",
+            "range": "00:01-10:30",
+            "start_ms": 1000,
+            "end_ms": 630000,
+            "file_path": "\ud83c\udfa9 Sheriff Justin to the Rescue \ud83e\udd20 \uff5c + More Cartoon for Kids @justintime-official.mp4"
+        },
+        {
+            "name": "Moon Jump",
+            "range": "10:34-21:02",
+            "start_ms": 634000,
+            "end_ms": 1262000,
+            "file_path": "\ud83c\udfa9 Sheriff Justin to the Rescue \ud83e\udd20 \uff5c + More Cartoon for Kids @justintime-official.mp4"
+        },
+        {
+            "name": "Tulip Trouble",
+            "range": "21:03-31:32",
+            "start_ms": 1263000,
+            "end_ms": 1892000,
+            "file_path": "\ud83c\udfa9 Sheriff Justin to the Rescue \ud83e\udd20 \uff5c + More Cartoon for Kids @justintime-official.mp4"
+        },
+        {
+            "name": "Atuk's Inukshuk",
+            "range": "31:33-42:03",
+            "start_ms": 1893000,
+            "end_ms": 2523000,
+            "file_path": "\ud83c\udfa9 Sheriff Justin to the Rescue \ud83e\udd20 \uff5c + More Cartoon for Kids @justintime-official.mp4"
+        },
+        {
+            "name": "Voyage of the Voyageurs",
+            "range": "42:03-52:34",
+            "start_ms": 2523000,
+            "end_ms": 3154000,
+            "file_path": "\ud83c\udfa9 Sheriff Justin to the Rescue \ud83e\udd20 \uff5c + More Cartoon for Kids @justintime-official.mp4"
+        },
+        {
+            "name": "",
+            "range": "52:53-52:57",
+            "start_ms": 3173703,
+            "end_ms": 3177650,
+            "file_path": "\ud83c\udfa9 Sheriff Justin to the Rescue \ud83e\udd20 \uff5c + More Cartoon for Kids @justintime-official.mp4"
+        },
+        {
+            "name": "",
+            "range": "52:35-01:03:02",
+            "start_ms": 3155000,
+            "end_ms": 3782000,
+            "file_path": "\ud83c\udfa9 Sheriff Justin to the Rescue \ud83e\udd20 \uff5c + More Cartoon for Kids @justintime-official.mp4"
+        },
+        {
+            "name": "",
+            "range": "01:03:02-01:06:16",
+            "start_ms": 3782000,
+            "end_ms": 3976748,
+            "file_path": "\ud83c\udfa9 Sheriff Justin to the Rescue \ud83e\udd20 \uff5c + More Cartoon for Kids @justintime-official.mp4"
+        },
+        {
+            "name": "Go Get Gretel",
+            "range": "01:03:03-01:06:16",
+            "start_ms": 3783000,
+            "end_ms": 3976000,
+            "file_path": "\ud83c\udfa9 Sheriff Justin to the Rescue \ud83e\udd20 \uff5c + More Cartoon for Kids @justintime-official.mp4"
+        }
+    ],
+    "__video_paths__": {
+        "\ud83c\udfa9 Sheriff Justin to the Rescue \ud83e\udd20 \uff5c + More Cartoon for Kids @justintime-official.mp4": "E:\\QA\\Videos\\\ud83c\udfa9 Sheriff Justin to the Rescue \ud83e\udd20 \uff5c + More Cartoon for Kids @justintime-official.mp4",
+        "dd120663559a829c535c9efb7bea3e21.mp4": "E:\\BIBS_2627\\1. Current\\GRADE 7 old\\Projects\\paddle boat\\New folder\\dd120663559a829c535c9efb7bea3e21.mp4",
+        "e13eae8bff207d9fbbd99460ea3240fc.mp4": "E:\\BIBS_2627\\1. Current\\GRADE 7 old\\Projects\\paddle boat\\New folder\\e13eae8bff207d9fbbd99460ea3240fc.mp4",
+        "F250 Truck VS Paper #science #test #shorts.mp4": "E:\\QA\\Videos\\how many\\F250 Truck VS Paper #science #test #shorts.mp4",
+        "10s_8A20241007_155618.mp4": "E:\\BIBS_2627\\1. Current\\G6 Project 1 - Paper Ball Project Examples\\10s_8A20241007_155618.mp4",
+        "11s_8A20241007_154926.mp4": "E:\\BIBS_2627\\1. Current\\G6 Project 1 - Paper Ball Project Examples\\11s_8A20241007_154926.mp4",
+        "Critical Thinking in Academic Research.mp4": "/var/mnt/shared-drive/QA/Videos/LBU/Critical Thinking in Academic Research.mp4",
+        "7A_Irishd.mp4": "E:\\QA\\Documents\\7A_Irishd.mp4",
+        "Blender - 1.6 - toggle material preview.mp4": "E:\\QA\\Documents\\Blender - 1.6 - toggle material preview.mp4",
+        "Blender - 1.7 - Difference between Mesh and Curve.mp4": "E:\\QA\\Documents\\Blender - 1.7 - Difference between Mesh and Curve.mp4",
+        "What Is An Atom And How Do We Know\uff1f.mp4": "E:\\QA\\DownloadsWin\\What Is An Atom And How Do We Know\uff1f.mp4"
+    },
+    "__custom_playlist__": [],
+    "__auto_play__": true,
+    "__skip_cuts__": false,
+    "__scope_index__": 0
+}

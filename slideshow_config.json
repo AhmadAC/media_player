@@ -1,0 +1,17 @@
+{
+    "include_images": true,
+    "include_videos": true,
+    "include_audio": true,
+    "loop": true,
+    "loop_playlist": true,
+    "mute_playlist": false,
+    "mute_audio": false,
+    "interval": 3,
+    "enable_music": false,
+    "loop_music_single": true,
+    "loop_music_seq": false,
+    "music_source_path": "",
+    "music_source_type": "none",
+    "last_media_folder": "E:\\QA\\DownloadsWin",
+    "last_folder_path": "E:\\QA\\DownloadsWin"
+}

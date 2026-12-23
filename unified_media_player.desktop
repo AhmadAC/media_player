@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Unified Media Player
+GenericName=Unified Media Player
+Comment=Play videos, audio, and image slideshows with custom cut ranges and chapters
+Exec="/usr/bin/python" "/var/mnt/shared-drive/2027/MrCooperSuite/Tools/media_player/main.py" %F
+Path=/var/mnt/shared-drive/2027/MrCooperSuite/Tools/media_player
+Icon=/var/mnt/shared-drive/2027/MrCooperSuite/Tools/media_player/play.png
+Terminal=false
+StartupNotify=true
+Categories=AudioVideo;Player;Audio;Video;Qt;
+MimeType=video/mp4;video/x-msvideo;video/quicktime;video/x-matroska;video/webm;audio/mpeg;audio/x-wav;audio/flac;image/jpeg;image/png;image/heic;image/heif;

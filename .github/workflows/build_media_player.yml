@@ -1,0 +1,110 @@
+name: Build Media Player Windows Executable
+
+on:
+  push:
+    branches: [ ** ]
+    paths:
+      - 'media_player/**'
+      - 'Tools/media_player/**'
+      - '.github/workflows/build_media_player.yml'
+  workflow_dispatch:
+
+jobs:
+  build-media-player:
+    name: Build MrCoopersMediaPlayer Executable
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.6'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --only-binary=pillow-heif pyinstaller pyside6 av opencv-python Pillow pillow-heif
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import pillow_heif, _pillow_heif; print('pillow-heif', pillow_heif.__version__, 'libheif', pillow_heif.libheif_version())"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        shell: pwsh
+
+      - name: Build Media Player with PyInstaller
+        run: |
+          if (Test-Path "Tools/media_player") {
+              Set-Location "Tools/media_player"
+          } elseif (Test-Path "media_player") {
+              Set-Location "media_player"
+          } else {
+              Write-Error "Could not find media_player directory. Aborting."
+              exit 1
+          }
+
+          # Create runtime hook using an array of lines to avoid YAML indentation/here-string issues
+          @(
+            'import os',
+            'import sys',
+            '',
+            'if sys.stdout is None:',
+            '    sys.stdout = open(os.devnull, "w", encoding="utf-8", errors="replace")',
+            'if sys.stderr is None:',
+            '    sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="replace")',
+            'if sys.stdin is None:',
+            '    sys.stdin = open(os.devnull, "r", encoding="utf-8", errors="replace")'
+          ) | Set-Content -Path "hook_stdio.py" -Encoding UTF8
+
+          $iconArgs = @()
+          if (Test-Path "play.ico") {
+              $iconArgs += "--icon", "play.ico", "--add-data", "play.ico;."
+          }
+          if (Test-Path "play.png") {
+              $iconArgs += "--add-data", "play.png;."
+          }
+
+          # Array splatting prevents quoting issues in PowerShell CI runners
+          $pyiArgs = @(
+            "--noconfirm",
+            "--onedir",
+            "--windowed",
+            "--clean",
+            "--name", "MrCoopersMediaPlayer",
+            "--runtime-hook", "hook_stdio.py"
+          )
+
+          $pyiArgs += $iconArgs
+
+          $pyiArgs += @(
+            "--paths", "..",
+            "--paths", "../Tools",
+            "--paths", "Tools",
+            "--hidden-import", "PySide6.QtMultimedia",
+            "--hidden-import", "PySide6.QtMultimediaWidgets",
+            "--hidden-import", "PySide6.QtSvg",
+            "--hidden-import", "PySide6.QtSvgWidgets",
+            "--hidden-import", "av",
+            "--hidden-import", "cv2",
+            "--collect-all", "pillow_heif",
+            "--hidden-import", "_pillow_heif",
+            "--hidden-import", "PIL.Image",
+            "--hidden-import", "PIL.ImageOps",
+            "main.py"
+          )
+
+          & pyinstaller @pyiArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        shell: pwsh
+
+      - name: Locate & Upload Media Player Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MrCoopersMediaPlayer-Windows-Executable
+          path: |
+            dist/MrCoopersMediaPlayer/
+            Tools/media_player/dist/MrCoopersMediaPlayer/
+            media_player/dist/MrCoopersMediaPlayer/
+          if-no-files-found: error
+          compression-level: 6
