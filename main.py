@@ -92,7 +92,7 @@ def main():
     app.setWindowIcon(svg_icon("app", size=256))
 
     window = UnifiedPlayer(base_dir)
-    window.show()
+    window.showMaximized()
 
     if is_new:
         sys.exit(app.exec())

@@ -5,18 +5,18 @@
         "controls_enabled": true,
         "menu_visible": true,
         "auto_hide": false,
-        "is_maximized": false,
-        "geometry_hex": "01d9d0cb000300000000011100000000000004fe0000029e000001110000001e000004fe0000029e00000000000000000500000001110000001e000004fe0000029e"
+        "is_maximized": true,
+        "geometry_hex": "01d9d0cb0003000000000000fffffff9000004ff0000029f000000410000001e000004ff0000029e000000000200000005000000000000000017000004ff0000029f"
     },
     "playback": {
-        "volume": 100,
+        "volume": 30,
         "muted": false,
-        "speed": "1x"
+        "speed": "1.0x"
     },
     "media": {
         "cleared": false,
         "last_folder": "E:\\QA\\DownloadsWin",
         "last_file": "E:\\QA\\DownloadsWin\\What Is An Atom And How Do We Know\uff1f.mp4",
-        "last_position": 192916
+        "last_position": 0
     }
 }

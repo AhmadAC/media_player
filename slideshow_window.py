@@ -3,19 +3,26 @@
 import json
 import os
 import sys
+import time
 from datetime import datetime
 
 from PySide6.QtWidgets import (QApplication, QWidget, QFileDialog,
-                               QStackedLayout, QMenu, QInputDialog)
-from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QPalette, QColor, QAction, QGuiApplication
+                               QStackedLayout, QVBoxLayout, QMenu, QInputDialog,
+                               QHBoxLayout, QLabel, QSlider, QWidgetAction)
+from PySide6.QtCore import QEvent, Qt, QTimer, QUrl
+from PySide6.QtGui import QPalette, QColor, QAction, QCursor, QGuiApplication
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 
+from custom_controls import BottomControls
 from h264_player import HybridPlayer
 from image_loader import IMAGE_EXTENSIONS, dialog_patterns
 from image_view import ImageView
 from slideshow_common import HISTORY_FILE, VIDEO_EXTENSIONS, get_play_icon
 from svg_icons import svg_icon
+
+# Shared with the main player, so both use the same saved volume
+PLAYER_CONFIG_FILE = os.path.join(os.path.dirname(HISTORY_FILE), "player_config.json")
+AUTO_HIDE_TIMEOUT_MS = 2000
 
 
 class PlayerWindow(QWidget):
@@ -37,6 +44,25 @@ class PlayerWindow(QWidget):
         self.image_interval = image_interval * 1000
         self.loop_enabled = loop_enabled
         self.mute_enabled = mute_enabled
+        self.current_speed = 1.0
+        self.controls_enabled = True
+        self.auto_hide_controls = True
+        self.cursor_hidden = False
+        self._last_global_mouse_pos = QCursor.pos()
+        self._startup_grace_until = time.monotonic() + 0.5
+        self._menu_close_grace_until = 0.0
+
+        # Volume (0-100) comes from the main player, or from its saved settings
+        self.main_controls = getattr(parent_gui, "controls", None)
+        self.volume = self.load_volume()
+        self.last_volume = self.volume or getattr(self.main_controls, "last_volume", 100)
+        self.volume_edited = False
+
+        # The main player also passes mute_enabled=True when its slider is at 0.
+        # Volume 0 already covers that, so only the checkbox should mute here.
+        dock = getattr(parent_gui, "slideshow_dock", None)
+        if self.volume == 0 and hasattr(dock, "chk_mute_playlist"):
+            self.mute_enabled = dock.chk_mute_playlist.isChecked()
 
         self.music_files = [m for m in (music_files or []) if os.path.exists(m)]
         self.loop_music_single = loop_music_single
@@ -63,8 +89,15 @@ class PlayerWindow(QWidget):
         self.setPalette(palette)
         self.setAutoFillBackground(True)
 
-        self.layout = QStackedLayout(self)
+        self.root_layout = QVBoxLayout(self)
+        self.root_layout.setContentsMargins(0, 0, 0, 0)
+        self.root_layout.setSpacing(0)
+
+        self.media_host = QWidget(self)
+        self.media_host.setStyleSheet("background-color: #000000;")
+        self.layout = QStackedLayout(self.media_host)
         self.layout.setStackingMode(QStackedLayout.StackOne)
+        self.layout.setContentsMargins(0, 0, 0, 0)
 
         self.player = HybridPlayer()  # H.264 and AV1 are decoded internally
         self.video_widget = self.player.video_widget
@@ -80,6 +113,12 @@ class PlayerWindow(QWidget):
 
         self.update_mute_state()
 
+        # Follow the main window's slider if it is changed during the slideshow
+        if self.main_controls:
+            self.main_controls.volume_changed.connect(self.set_volume)
+
+        self.player.positionChanged.connect(self.on_player_position_changed)
+        self.player.durationChanged.connect(self.on_player_duration_changed)
         self.player.mediaStatusChanged.connect(self.handle_media_status)
         self.player.errorOccurred.connect(self.handle_player_error)
 
@@ -91,6 +130,45 @@ class PlayerWindow(QWidget):
 
         self.layout.addWidget(self.video_widget)
         self.layout.addWidget(self.image_label)
+        self.root_layout.addWidget(self.media_host, stretch=1)
+
+        # Floating overlay controls (child of media_host, outside layouts so video never resizes)
+        self.controls = BottomControls()
+        self.controls.cut_btn.hide()
+        self.controls.set_fullscreen_state(True)
+        self.controls.set_volume_silently(self.volume)
+        self.controls.play_pause_requested.connect(self.toggle_play_pause)
+        self.controls.prev_requested.connect(self.previous_media)
+        self.controls.next_requested.connect(self.next_media)
+        self.controls.seek_requested.connect(self.seek_to)
+        self.controls.seek_relative_requested.connect(self.seek_relative)
+        self.controls.speed_changed.connect(self.set_speed)
+        self.controls.volume_changed.connect(self.change_volume_from_menu)
+        self.controls.fullscreen_requested.connect(self.close_player)
+        self.controls.slider_interaction.connect(self.on_slider_interaction)
+
+        self.controls_wrapper = QWidget(self.media_host)
+        self.controls_wrapper.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.controls_wrapper.setStyleSheet("background: transparent; border: none;")
+        cw_layout = QVBoxLayout(self.controls_wrapper)
+        cw_layout.setContentsMargins(0, 0, 0, 0)
+        cw_layout.addWidget(self.controls)
+        self.controls_wrapper.hide()
+
+        self.idle_timer = QTimer(self)
+        self.idle_timer.setSingleShot(True)
+        self.idle_timer.timeout.connect(self.hide_controls)
+
+        for w in (
+            self, self.media_host, self.video_widget,
+            self.player.qt_widget, self.player.h264_widget,
+            self.image_label, self.controls_wrapper, self.controls,
+        ):
+            w.setMouseTracking(True)
+
+        app = QApplication.instance()
+        if app:
+            app.installEventFilter(self)
 
         self.is_playing_video = False
 
@@ -99,6 +177,10 @@ class PlayerWindow(QWidget):
         else:
             self.showFullScreen()
 
+        self._last_global_mouse_pos = QCursor.pos()
+        self._startup_grace_until = time.monotonic() + 0.5
+        self.position_floating_controls()
+
         if self.music_files:
             self.play_current_music()
 
@@ -106,6 +188,157 @@ class PlayerWindow(QWidget):
             self.play_media_at_index(self.current_playlist_index)
         else:
             self.close_player()
+
+    def position_floating_controls(self):
+        host_w = self.media_host.width()
+        host_h = self.media_host.height()
+        if host_w <= 0 or host_h <= 0:
+            return
+        margin_x = 16
+        margin_bottom = 18
+        max_w = max(200, host_w - margin_x * 2)
+        preferred_w = max(780, int(host_w * 0.88))
+        panel_w = min(max_w, preferred_w)
+        panel_h = max(78, self.controls.sizeHint().height())
+        x = (host_w - panel_w) // 2
+        y = max(8, host_h - panel_h - margin_bottom)
+        self.controls_wrapper.setGeometry(x, y, panel_w, panel_h)
+        if self.controls_wrapper.isVisible():
+            self.controls_wrapper.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.position_floating_controls()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.position_floating_controls()
+
+    def is_ui_interaction_active(self) -> bool:
+        if QApplication.activePopupWidget() is not None or QApplication.activeModalWidget() is not None:
+            return True
+        if self.controls.slider.isSliderDown() or self.controls.vol_slider.isSliderDown():
+            return True
+        return False
+
+    def show_controls(self, timeout_ms: int = AUTO_HIDE_TIMEOUT_MS):
+        if self.cursor_hidden:
+            self.setCursor(Qt.ArrowCursor)
+            self.cursor_hidden = False
+        if not self.controls_enabled:
+            return
+        self.position_floating_controls()
+        if not self.controls_wrapper.isVisible():
+            self.controls_wrapper.show()
+        self.controls_wrapper.raise_()
+        if self.auto_hide_controls:
+            self.idle_timer.start(timeout_ms)
+        else:
+            self.idle_timer.stop()
+
+    def hide_controls(self, force: bool = False):
+        if not self.isVisible():
+            return
+        if not force:
+            if not self.auto_hide_controls:
+                return
+            if self.is_ui_interaction_active():
+                self.idle_timer.start(AUTO_HIDE_TIMEOUT_MS)
+                return
+        if self.controls_wrapper.isVisible():
+            self.controls_wrapper.hide()
+        if (self.auto_hide_controls or not self.controls_enabled) and not self.cursor_hidden and QApplication.activePopupWidget() is None:
+            self.setCursor(Qt.BlankCursor)
+            self.cursor_hidden = True
+
+    def toggle_controls_visibility(self, checked: bool = None):
+        if checked is None:
+            checked = not self.controls_wrapper.isVisible()
+        self.controls_enabled = bool(checked)
+        if self.controls_enabled:
+            self.show_controls(timeout_ms=AUTO_HIDE_TIMEOUT_MS)
+        else:
+            self.idle_timer.stop()
+            self.hide_controls(force=True)
+
+    def toggle_auto_hide_controls(self, checked: bool):
+        self.auto_hide_controls = bool(checked)
+        if self.auto_hide_controls:
+            if self.controls_wrapper.isVisible():
+                self.idle_timer.start(AUTO_HIDE_TIMEOUT_MS)
+        else:
+            self.idle_timer.stop()
+            if self.cursor_hidden:
+                self.setCursor(Qt.ArrowCursor)
+                self.cursor_hidden = False
+            self.controls_enabled = True
+            self.position_floating_controls()
+            if not self.controls_wrapper.isVisible():
+                self.controls_wrapper.show()
+            self.controls_wrapper.raise_()
+
+    def on_slider_interaction(self, pressed: bool):
+        if pressed:
+            self.idle_timer.stop()
+        elif self.auto_hide_controls and self.controls_enabled:
+            self.idle_timer.start(AUTO_HIDE_TIMEOUT_MS)
+
+    def eventFilter(self, obj, event):
+        if not self.isVisible() or not isinstance(obj, QWidget):
+            return super().eventFilter(obj, event)
+
+        etype = event.type()
+        if obj is self.media_host and etype == QEvent.Resize:
+            self.position_floating_controls()
+
+        if QApplication.activePopupWidget() is not None or QApplication.activeModalWidget() is not None:
+            return super().eventFilter(obj, event)
+        if not (obj is self or self.isAncestorOf(obj)):
+            return super().eventFilter(obj, event)
+
+        now = time.monotonic()
+        if now < self._menu_close_grace_until:
+            return super().eventFilter(obj, event)
+
+        if etype in (QEvent.TouchBegin, QEvent.TouchUpdate):
+            self.show_controls(timeout_ms=AUTO_HIDE_TIMEOUT_MS)
+        elif etype == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            self.show_controls(timeout_ms=AUTO_HIDE_TIMEOUT_MS)
+        elif etype == QEvent.MouseMove:
+            if now >= self._startup_grace_until:
+                pos = QCursor.pos()
+                if pos != self._last_global_mouse_pos:
+                    self._last_global_mouse_pos = pos
+                    self.show_controls(timeout_ms=AUTO_HIDE_TIMEOUT_MS)
+
+        return super().eventFilter(obj, event)
+
+    def on_player_position_changed(self, pos: int):
+        if self.is_playing_video:
+            self.controls.update_times(pos)
+
+    def on_player_duration_changed(self, dur: int):
+        if self.is_playing_video:
+            self.controls.update_times(self.player.position(), dur)
+
+    def seek_to(self, ms: int):
+        if not self.is_playing_video:
+            return
+        dur = self.player.duration()
+        target = max(0, int(ms))
+        if dur > 0:
+            target = min(dur, target)
+        self.player.setPosition(target)
+        self.controls.update_times(target, dur if dur > 0 else None)
+
+    def seek_relative(self, delta_ms: int):
+        if not self.is_playing_video:
+            return
+        self.seek_to(self.player.position() + delta_ms)
+
+    def set_speed(self, speed: float):
+        self.current_speed = speed
+        self.player.setPlaybackRate(speed)
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
@@ -177,23 +410,42 @@ class PlayerWindow(QWidget):
         file_path = self.playlist[index]
         self.log_history(file_path)
 
+        name = os.path.basename(file_path)
+        if len(name) > 40:
+            name = name[:37] + "..."
+        self.controls.info_label.setText(f"{index + 1} / {len(self.playlist)} • {name}")
+
         ext = os.path.splitext(file_path)[1].lower()
         if ext in VIDEO_EXTENSIONS:
             self.image_timer.stop()
             self.image_label.clear()
             self.is_playing_video = True
             self.layout.setCurrentWidget(self.video_widget)
+            self.controls.slider.setEnabled(True)
+            self.controls.seek_back_btn.setEnabled(True)
+            self.controls.seek_fwd_btn.setEnabled(True)
+            self.controls.update_times(0, 0)
+            self.controls.play_btn.setIcon(svg_icon("pause"))
             self.update_mute_state()
             self.player.setSource(QUrl.fromLocalFile(file_path))
+            self.player.setPlaybackRate(self.current_speed)
             self.player.play()
         elif ext in IMAGE_EXTENSIONS:
             self.player.stop()
             self.is_playing_video = False
             self.layout.setCurrentWidget(self.image_label)
+            self.controls.slider.setEnabled(False)
+            self.controls.seek_back_btn.setEnabled(False)
+            self.controls.seek_fwd_btn.setEnabled(False)
+            self.controls.update_times(0, 0)
+            self.controls.play_btn.setIcon(svg_icon("pause"))
             self.show_image_file(file_path)
             self.image_timer.start(self.image_label.hold_ms(self.image_interval))
         else:
             self.next_media()
+
+        if self.controls_wrapper.isVisible():
+            self.controls_wrapper.raise_()
 
     def show_image_file(self, file_path: str = None):
         if not file_path:
@@ -236,6 +488,7 @@ class PlayerWindow(QWidget):
 
         self.showFullScreen()
         QApplication.processEvents()
+        self.position_floating_controls()
 
         if is_moving_to_external and self.parent_gui:
             self.show_main_app_window()
@@ -322,6 +575,11 @@ class PlayerWindow(QWidget):
                 sys.stdout.write(f"Error logging history: {e}\n")
 
     def contextMenuEvent(self, event):
+        if self.cursor_hidden:
+            self.setCursor(Qt.ArrowCursor)
+            self.cursor_hidden = False
+        self.idle_timer.stop()
+
         menu = QMenu(self)
 
         action_open_file = QAction(svg_icon("file"), "Load Media File...", self)
@@ -384,6 +642,22 @@ class PlayerWindow(QWidget):
             menu.addAction(action_toggle_parent)
             menu.addSeparator()
 
+        action_show_controls = QAction("Show Media Controls", self)
+        action_show_controls.setCheckable(True)
+        action_show_controls.setChecked(self.controls_wrapper.isVisible())
+        action_show_controls.triggered.connect(self.toggle_controls_visibility)
+        menu.addAction(action_show_controls)
+
+        action_auto_hide = QAction("Auto-hide Media Controls", self)
+        action_auto_hide.setCheckable(True)
+        action_auto_hide.setChecked(self.auto_hide_controls)
+        action_auto_hide.triggered.connect(self.toggle_auto_hide_controls)
+        menu.addAction(action_auto_hide)
+
+        menu.addSeparator()
+
+        self.add_volume_slider(menu)
+
         mute_text = "Unmute Playlist" if self.mute_enabled else "Mute Playlist"
         action_mute = QAction(mute_text, self)
         action_mute.triggered.connect(self.toggle_mute)
@@ -400,6 +674,11 @@ class PlayerWindow(QWidget):
         menu.addAction(action_exit)
 
         menu.exec(event.globalPos())
+
+        self._last_global_mouse_pos = QCursor.pos()
+        self._menu_close_grace_until = time.monotonic() + 0.3
+        if self.auto_hide_controls and self.controls_enabled and self.controls_wrapper.isVisible():
+            self.idle_timer.start(AUTO_HIDE_TIMEOUT_MS)
 
     def prompt_open_file(self):
         curr_dir = os.path.dirname(self.playlist[self.current_playlist_index]) if self.playlist else ""
@@ -432,14 +711,84 @@ class PlayerWindow(QWidget):
                     self.parent_gui.set_last_media_folder(folder)
                     self.parent_gui.filter_and_queue(paths, auto_play=False, target_file=paths[0])
 
+    def load_volume(self) -> int:
+        if self.main_controls:
+            return self.main_controls.vol_slider.value()
+        try:
+            with open(PLAYER_CONFIG_FILE, "r", encoding="utf-8") as f:
+                volume = int(json.load(f)["playback"]["volume"])
+            return max(0, min(100, volume))
+        except (OSError, ValueError, TypeError, KeyError):
+            return 100
+
+    def save_volume(self):
+        """Only needed without the main player, which saves its own slider."""
+        try:
+            data = {}
+            if os.path.exists(PLAYER_CONFIG_FILE):
+                with open(PLAYER_CONFIG_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            playback = data.setdefault("playback", {})
+            playback["volume"] = self.volume
+            playback["muted"] = self.volume == 0
+            with open(PLAYER_CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=4)
+        except Exception as e:
+            if sys.stdout:
+                sys.stdout.write(f"Error saving volume: {e}\n")
+
+    def set_volume(self, volume: int):
+        self.volume = max(0, min(100, volume))
+        if self.volume:
+            self.last_volume = self.volume
+        self.update_mute_state()
+        self.controls.set_volume_silently(self.volume)
+
+    def change_volume_from_menu(self, volume: int):
+        if volume and self.mute_enabled:
+            self.toggle_mute()  # raising the slider unmutes the playlist
+        self.set_volume(volume)
+        self.volume_edited = True
+        if self.main_controls:
+            # Keeps the main window's slider and saved settings in step
+            self.main_controls.vol_slider.setValue(volume)
+
+    def add_volume_slider(self, menu: QMenu):
+        row = QWidget(menu)
+        # Stops clicks beside the slider from closing the menu
+        row.setAttribute(Qt.WA_NoMousePropagation)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(12, 6, 12, 6)
+
+        slider = QSlider(Qt.Horizontal)
+        slider.setRange(0, 100)
+        slider.setValue(self.volume)
+        slider.setMinimumWidth(160)
+
+        value_label = QLabel(f"{self.volume}%")
+        value_label.setMinimumWidth(value_label.fontMetrics().horizontalAdvance("100%"))
+
+        slider.valueChanged.connect(lambda v: value_label.setText(f"{v}%"))
+        slider.valueChanged.connect(self.change_volume_from_menu)
+
+        layout.addWidget(QLabel("Volume"))
+        layout.addWidget(slider)
+        layout.addWidget(value_label)
+
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(row)
+        menu.addAction(action)
+
     def update_mute_state(self):
-        if self.mute_enabled:
-            self.audio_output.setVolume(0)
-        else:
-            self.audio_output.setVolume(1.0)
+        level = self.volume / 100.0
+        # "Mute Playlist" silences video audio only; background music stays audible
+        self.audio_output.setVolume(0 if self.mute_enabled else level)
+        self.music_audio.setVolume(level)
 
     def toggle_mute(self):
         self.mute_enabled = not self.mute_enabled
+        if not self.mute_enabled and self.volume == 0:
+            self.change_volume_from_menu(self.last_volume or 10)
         self.update_mute_state()
         if hasattr(self.parent_gui, "slideshow_dock") and hasattr(self.parent_gui.slideshow_dock, "chk_mute_playlist"):
             self.parent_gui.slideshow_dock.chk_mute_playlist.setChecked(self.mute_enabled)
@@ -466,7 +815,10 @@ class PlayerWindow(QWidget):
             self.image_timer.start(self.image_label.hold_ms(self.image_interval))
 
     def handle_media_status(self, status):
-        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+        if status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
+            if abs(self.player.playbackRate() - self.current_speed) > 1e-5:
+                self.player.setPlaybackRate(self.current_speed)
+        elif status == QMediaPlayer.MediaStatus.EndOfMedia:
             self.next_media()
 
     def next_media(self):
@@ -498,15 +850,19 @@ class PlayerWindow(QWidget):
         if self.is_playing_video:
             if self.player.playbackState() == QMediaPlayer.PlayingState:
                 self.player.pause()
+                self.controls.play_btn.setIcon(svg_icon("play"))
             else:
                 self.player.play()
+                self.controls.play_btn.setIcon(svg_icon("pause"))
         else:
             if self.image_timer.isActive():
                 self.image_timer.stop()
                 self.image_label.set_paused(True)
+                self.controls.play_btn.setIcon(svg_icon("play"))
             else:
                 self.image_label.set_paused(False)
                 self.image_timer.start(self.image_label.hold_ms(self.image_interval))
+                self.controls.play_btn.setIcon(svg_icon("pause"))
 
     def keyPressEvent(self, event):
         key = event.key()
@@ -529,6 +885,23 @@ class PlayerWindow(QWidget):
         self.close()
 
     def closeEvent(self, event):
+        app = QApplication.instance()
+        if app:
+            app.removeEventFilter(self)
+        self.idle_timer.stop()
+        if self.cursor_hidden:
+            self.setCursor(Qt.ArrowCursor)
+            self.cursor_hidden = False
+        if self.main_controls:
+            try:
+                self.main_controls.volume_changed.disconnect(self.set_volume)
+            except (RuntimeError, TypeError):
+                pass
+            self.main_controls = None
+            self.volume_edited = False
+        elif self.volume_edited:
+            self.save_volume()
+            self.volume_edited = False
         self.player.stop()
         self.music_player.stop()
         self.image_timer.stop()

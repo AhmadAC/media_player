@@ -2,6 +2,7 @@
 import os
 import subprocess
 import sys
+import time
 
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QAction, QCursor, QKeySequence, QShortcut
@@ -14,6 +15,8 @@ from queue_manager import MediaQueueManager
 from side_panels import CutManagerDock, SlideshowDock, resolve_cross_platform_path
 from svg_icons import svg_icon
 import window_geometry
+
+AUTO_HIDE_TIMEOUT_MS = 2000
 
 
 class UnifiedPlayer(QMainWindow):
@@ -42,6 +45,9 @@ class UnifiedPlayer(QMainWindow):
         self.is_programmatic_ui_change = False
         self.is_closing = False
         self.media_cleared = False
+        self.fullscreen_controls_enabled = True
+        self._last_global_mouse_pos = QCursor.pos()
+        self._menu_close_grace_until = 0.0
 
         self.pref_slideshow_visible = True
         self.pref_cut_visible = True
@@ -53,6 +59,7 @@ class UnifiedPlayer(QMainWindow):
         self.queue_manager = MediaQueueManager(self)
 
         self.mouse_idle_timer = QTimer(self)
+        self.mouse_idle_timer.setSingleShot(True)
         self.mouse_idle_timer.timeout.connect(self.on_mouse_idle)
 
         self.init_ui()
@@ -60,11 +67,13 @@ class UnifiedPlayer(QMainWindow):
         self.setup_shortcuts()
         self.setup_connections()
         self.load_settings()
+        self.position_floating_controls()
 
         app = QApplication.instance()
         if app:
             app.installEventFilter(self)
-        self.mouse_idle_timer.start(1500)
+        if self.pref_auto_hide or self.isFullScreen():
+            self.mouse_idle_timer.start(AUTO_HIDE_TIMEOUT_MS)
 
     def init_ui(self):
         self.central_widget = QWidget(self)
@@ -84,14 +93,14 @@ class UnifiedPlayer(QMainWindow):
         self.engine.image_label.hide()
         self.main_layout.addWidget(self.media_container, stretch=1)
 
-        self.controls_wrapper = QWidget()
+        # Floating 80% opacity overlay panel (outside layouts so video never resizes)
+        self.controls_wrapper = QWidget(self.media_container)
         self.controls_wrapper.setObjectName("ControlsWrapper")
-        self.controls_wrapper.setMinimumHeight(68)
-        self.controls_wrapper.setStyleSheet("background-color: #212121; border-top: 1px solid #333333; color: #ffffff;")
+        self.controls_wrapper.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.controls_wrapper.setStyleSheet("background: transparent; border: none;")
         wrapper_layout = QVBoxLayout(self.controls_wrapper)
         wrapper_layout.setContentsMargins(0, 0, 0, 0)
         wrapper_layout.addWidget(self.controls)
-        self.main_layout.addWidget(self.controls_wrapper, stretch=0)
 
         self.slideshow_dock.setObjectName("SlideshowDock")
         self.cut_dock.setObjectName("CutManagerDock")
@@ -125,8 +134,38 @@ class UnifiedPlayer(QMainWindow):
         self.slideshow_dock.closed_by_user.connect(self.on_slideshow_dock_closed_by_user)
         self.cut_dock.closed_by_user.connect(self.on_cut_dock_closed_by_user)
 
-        for w in (self, self.central_widget, self.media_container, self.controls_wrapper):
+        for w in (
+            self, self.central_widget, self.media_container, self.controls_wrapper, self.controls,
+            self.engine.video_container, self.engine.standard_widget,
+            self.engine.player.qt_widget, self.engine.player.h264_widget,
+            self.engine.image_label,
+        ):
             w.setMouseTracking(True)
+
+    def position_floating_controls(self):
+        host_w = self.media_container.width()
+        host_h = self.media_container.height()
+        if host_w <= 0 or host_h <= 0:
+            return
+        margin_x = 16
+        margin_bottom = 16
+        max_w = max(200, host_w - margin_x * 2)
+        preferred_w = max(820, int(host_w * 0.90))
+        panel_w = min(max_w, preferred_w)
+        panel_h = max(78, self.controls.sizeHint().height())
+        x = (host_w - panel_w) // 2
+        y = max(8, host_h - panel_h - margin_bottom)
+        self.controls_wrapper.setGeometry(x, y, panel_w, panel_h)
+        if self.controls_wrapper.isVisible():
+            self.controls_wrapper.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.position_floating_controls()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.position_floating_controls()
 
     def set_slideshow_dock_visible(self, checked):
         if self.is_loading_settings or self.is_closing:
@@ -165,12 +204,33 @@ class UnifiedPlayer(QMainWindow):
         self.save_settings()
 
     def on_controls_toggled(self, checked):
-        if not self.is_loading_settings and not self.is_programmatic_ui_change and not self.isFullScreen() and not self.is_closing:
-            self.pref_controls_visible = checked
-            self.save_settings()
+        if self.is_loading_settings or self.is_programmatic_ui_change or self.is_closing:
+            self.controls_wrapper.setVisible(checked)
+            if checked:
+                self.position_floating_controls()
+            return
+
+        if self.isFullScreen():
+            self.fullscreen_controls_enabled = bool(checked)
+            if checked:
+                self.show_fullscreen_controls()
+                self.mouse_idle_timer.start(AUTO_HIDE_TIMEOUT_MS)
+            else:
+                self.mouse_idle_timer.stop()
+                self.controls_wrapper.hide()
+                self.is_ui_auto_hidden = True
+            return
+
+        self.pref_controls_visible = bool(checked)
+        self.save_settings()
         self.controls_wrapper.setVisible(checked)
         if checked:
-            self.mouse_idle_timer.start(1500)
+            self.position_floating_controls()
+            self.is_ui_auto_hidden = False
+            if self.pref_auto_hide:
+                self.mouse_idle_timer.start(AUTO_HIDE_TIMEOUT_MS)
+        else:
+            self.mouse_idle_timer.stop()
 
     def on_menu_toggled(self, checked):
         if not self.is_loading_settings and not self.is_programmatic_ui_change and not self.isFullScreen() and not self.is_closing:
@@ -183,13 +243,17 @@ class UnifiedPlayer(QMainWindow):
             self.pref_auto_hide = checked
             self.save_settings()
         if checked:
-            self.mouse_idle_timer.start(1500)
+            self.mouse_idle_timer.start(AUTO_HIDE_TIMEOUT_MS)
         else:
+            if not self.isFullScreen():
+                self.mouse_idle_timer.stop()
             if self.cursor_hidden:
                 self.setCursor(Qt.ArrowCursor)
                 self.cursor_hidden = False
             if self.pref_controls_visible:
+                self.position_floating_controls()
                 self.controls_wrapper.show()
+                self.controls_wrapper.raise_()
             self.is_ui_auto_hidden = False
 
     def setup_connections(self):
@@ -205,13 +269,15 @@ class UnifiedPlayer(QMainWindow):
         self.controls.play_pause_requested.connect(self.toggle_play_pause)
         self.controls.next_requested.connect(self.play_next)
         self.controls.seek_requested.connect(self.engine.set_position)
+        self.controls.seek_relative_requested.connect(self.engine.seek_relative)
         self.controls.volume_changed.connect(self.engine.set_volume)
         self.controls.volume_changed.connect(lambda v: self.save_settings())
         self.controls.speed_changed.connect(self.engine.set_speed)
         self.controls.speed_changed.connect(lambda s: self.save_settings())
         self.controls.cut_requested.connect(self.toggle_cut)
+        self.controls.fullscreen_requested.connect(self.toggle_fullscreen)
         self.controls.slider_interaction.connect(
-            lambda pressed: self.mouse_idle_timer.stop() if pressed else self.mouse_idle_timer.start(1500)
+            lambda pressed: self.mouse_idle_timer.stop() if pressed else self.mouse_idle_timer.start(AUTO_HIDE_TIMEOUT_MS)
         )
 
         self.slideshow_dock.load_media_requested.connect(self.load_media)
@@ -345,7 +411,11 @@ class UnifiedPlayer(QMainWindow):
 
     def show_from_slideshow(self):
         self.show()
-        self.show_all_ui()
+        if self.isFullScreen():
+            if self.fullscreen_controls_enabled:
+                self.show_fullscreen_controls()
+        else:
+            self.show_all_ui()
         self.raise_()
         self.activateWindow()
 
@@ -368,12 +438,12 @@ class UnifiedPlayer(QMainWindow):
         except Exception as e:
             QMessageBox.warning(self, "External Playback Failed", f"Could not launch external player:\n{e}")
 
-    def is_mouse_over_ui(self) -> bool:
-        cursor_pos = QCursor.pos()
-        widgets = [self.controls_wrapper, self.slideshow_dock, self.cut_dock]
-        if self.menuBar().isVisible():
-            widgets.append(self.menuBar())
-        return any(w.isVisible() and w.rect().contains(w.mapFromGlobal(cursor_pos)) for w in widgets)
+    def is_ui_interaction_active(self) -> bool:
+        if QApplication.activePopupWidget() is not None or QApplication.activeModalWidget() is not None:
+            return True
+        if self.controls.slider.isSliderDown() or self.controls.vol_slider.isSliderDown():
+            return True
+        return False
 
     def hide_all_ui(self):
         if not self.is_ui_auto_hidden:
@@ -387,15 +457,34 @@ class UnifiedPlayer(QMainWindow):
             self.cursor_hidden = True
             self.is_ui_auto_hidden = True
 
+    def show_fullscreen_controls(self):
+        if self.cursor_hidden:
+            self.setCursor(Qt.ArrowCursor)
+            self.cursor_hidden = False
+        if not self.fullscreen_controls_enabled:
+            return
+        self.position_floating_controls()
+        self.is_programmatic_ui_change = True
+        self.controls_wrapper.show()
+        self.controls_wrapper.raise_()
+        self.is_programmatic_ui_change = False
+        self.is_ui_auto_hidden = False
+
     def show_all_ui(self):
         if self.cursor_hidden:
             self.setCursor(Qt.ArrowCursor)
             self.cursor_hidden = False
         self.is_programmatic_ui_change = True
-        if self.pref_controls_visible: self.controls_wrapper.show()
-        if self.pref_menu_visible: self.menuBar().show()
-        if self.pref_slideshow_visible: self.slideshow_dock.show()
-        if self.pref_cut_visible: self.cut_dock.show()
+        if self.pref_controls_visible:
+            self.position_floating_controls()
+            self.controls_wrapper.show()
+            self.controls_wrapper.raise_()
+        if self.pref_menu_visible:
+            self.menuBar().show()
+        if self.pref_slideshow_visible:
+            self.slideshow_dock.show()
+        if self.pref_cut_visible:
+            self.cut_dock.show()
         self.is_programmatic_ui_change = False
         self.is_ui_auto_hidden = False
 
@@ -413,8 +502,9 @@ class UnifiedPlayer(QMainWindow):
             menu.addAction(action)
         menu.addSeparator()
 
+        controls_checked = self.controls_wrapper.isVisible() if self.isFullScreen() else self.pref_controls_visible
         for action, pref in [
-            (self.toggle_controls_action, self.pref_controls_visible),
+            (self.toggle_controls_action, controls_checked),
             (self.auto_hide_action, self.pref_auto_hide),
             (self.toggle_menu_action, self.pref_menu_visible),
         ]:
@@ -425,20 +515,36 @@ class UnifiedPlayer(QMainWindow):
         return menu
 
     def contextMenuEvent(self, event):
-        if self.is_ui_auto_hidden: self.show_all_ui()
+        if self.cursor_hidden:
+            self.setCursor(Qt.ArrowCursor)
+            self.cursor_hidden = False
         self.show_global_context_menu(event.globalPos())
         event.accept()
 
     def show_global_context_menu(self, global_pos=None):
-        if self.is_ui_auto_hidden: self.show_all_ui()
+        if self.cursor_hidden:
+            self.setCursor(Qt.ArrowCursor)
+            self.cursor_hidden = False
+        self.mouse_idle_timer.stop()
         menu = self.createPopupMenu()
-        if menu: menu.exec(global_pos or QCursor.pos())
+        if menu:
+            menu.exec(global_pos or QCursor.pos())
+        self._last_global_mouse_pos = QCursor.pos()
+        self._menu_close_grace_until = time.monotonic() + 0.3
+        if (self.isFullScreen() or self.pref_auto_hide) and self.controls_wrapper.isVisible():
+            self.mouse_idle_timer.start(AUTO_HIDE_TIMEOUT_MS)
 
     def closeEvent(self, event):
         self.is_closing = True
         self.is_programmatic_ui_change = True
-        if self.isFullScreen(): self.exit_fullscreen()
-        if self.is_ui_auto_hidden: self.show_all_ui()
+        app = QApplication.instance()
+        if app:
+            app.removeEventFilter(self)
+        self.mouse_idle_timer.stop()
+        if self.isFullScreen():
+            self.exit_fullscreen()
+        if self.is_ui_auto_hidden:
+            self.show_all_ui()
         self.save_settings()
         self.slideshow_dock.save_config()
         self.cut_dock.save_all_cuts(record=False)
@@ -536,13 +642,35 @@ class UnifiedPlayer(QMainWindow):
         self.controls.cut_btn.setText("Cut Marker (Alt+S)")
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton:
-            if isinstance(obj, QWidget) and (obj in (self.media_container, self.central_widget) or self.media_container.isAncestorOf(obj)):
+        if not self.isVisible() or not isinstance(obj, QWidget):
+            return super().eventFilter(obj, event)
+
+        etype = event.type()
+        if obj is self.media_container and etype == QEvent.Resize:
+            self.position_floating_controls()
+
+        if QApplication.activePopupWidget() is not None or QApplication.activeModalWidget() is not None:
+            return super().eventFilter(obj, event)
+        if not (obj is self or self.isAncestorOf(obj)):
+            return super().eventFilter(obj, event)
+
+        if etype == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton:
+            if obj in (self.media_container, self.central_widget) or self.media_container.isAncestorOf(obj):
                 self.toggle_fullscreen()
                 return True
-        elif event.type() == QEvent.MouseMove:
-            self.handle_mouse_move()
-        elif event.type() == QEvent.KeyPress and (event.modifiers() & Qt.MetaModifier):
+        elif etype in (QEvent.TouchBegin, QEvent.TouchUpdate):
+            if time.monotonic() >= self._menu_close_grace_until:
+                self.handle_user_activity(is_touch_or_press=True)
+        elif etype == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            if time.monotonic() >= self._menu_close_grace_until:
+                self.handle_user_activity(is_touch_or_press=True)
+        elif etype == QEvent.MouseMove:
+            if time.monotonic() >= self._menu_close_grace_until:
+                pos = QCursor.pos()
+                if pos != self._last_global_mouse_pos:
+                    self._last_global_mouse_pos = pos
+                    self.handle_user_activity(is_touch_or_press=False)
+        elif etype == QEvent.KeyPress and (event.modifiers() & Qt.MetaModifier):
             if event.key() == Qt.Key_Left: self.snap_window_left(); return True
             elif event.key() == Qt.Key_Right: self.snap_window_right(); return True
             elif event.key() == Qt.Key_Up: self.snap_window_up(); return True
@@ -550,23 +678,35 @@ class UnifiedPlayer(QMainWindow):
         return super().eventFilter(obj, event)
 
     def handle_mouse_move(self):
+        self.handle_user_activity(is_touch_or_press=False)
+
+    def handle_user_activity(self, is_touch_or_press: bool = False):
         if self.cursor_hidden:
             self.setCursor(Qt.ArrowCursor)
             self.cursor_hidden = False
+
         if self.isFullScreen():
-            if self.is_ui_auto_hidden: self.show_all_ui()
-            self.mouse_idle_timer.start(1500)
+            if not self.fullscreen_controls_enabled:
+                return
+            if self.is_ui_auto_hidden or not self.controls_wrapper.isVisible():
+                self.show_fullscreen_controls()
+            self.mouse_idle_timer.start(AUTO_HIDE_TIMEOUT_MS)
         else:
-            if self.is_ui_auto_hidden:
-                if self.pref_controls_visible: self.controls_wrapper.show()
-                self.is_ui_auto_hidden = False
-            elif self.pref_controls_visible and not self.controls_wrapper.isVisible():
+            if not self.pref_controls_visible:
+                return
+            if self.is_ui_auto_hidden or not self.controls_wrapper.isVisible():
+                self.position_floating_controls()
                 self.controls_wrapper.show()
-            if self.pref_auto_hide: self.mouse_idle_timer.start(1500)
+                self.controls_wrapper.raise_()
+                self.is_ui_auto_hidden = False
+            if self.pref_auto_hide:
+                self.mouse_idle_timer.start(AUTO_HIDE_TIMEOUT_MS)
 
     def on_mouse_idle(self):
-        if self.is_mouse_over_ui():
-            self.mouse_idle_timer.start(1500)
+        if not self.isVisible():
+            return
+        if self.is_ui_interaction_active():
+            self.mouse_idle_timer.start(AUTO_HIDE_TIMEOUT_MS)
             return
         if self.isFullScreen():
             self.hide_all_ui()
@@ -657,6 +797,8 @@ class UnifiedPlayer(QMainWindow):
         self.pending_cut_start = None
         self.controls.cut_btn.setText("Cut Marker (Alt+S)")
         self.cut_dock.load_video_cuts(path if is_video else "")
+        if self.controls_wrapper.isVisible():
+            self.controls_wrapper.raise_()
 
     def on_cuts_parsed(self, cuts):
         self.engine.current_cuts = cuts
@@ -693,19 +835,28 @@ class UnifiedPlayer(QMainWindow):
                 'controls': self.pref_controls_visible,
                 'menu': self.pref_menu_visible,
             }
+            self.fullscreen_controls_enabled = True
             self.is_programmatic_ui_change = True
             self.slideshow_dock.hide()
             self.cut_dock.hide()
             self.menuBar().hide()
+            self.controls_wrapper.show()
             self.is_programmatic_ui_change = False
+            self.is_ui_auto_hidden = False
+            self.controls.set_fullscreen_state(True)
             self.showFullScreen()
-            self.mouse_idle_timer.start(1500)
+            self.position_floating_controls()
+            self.mouse_idle_timer.start(AUTO_HIDE_TIMEOUT_MS)
 
     def exit_fullscreen(self):
         if self.isFullScreen():
             self.showNormal()
             self.show_all_ui()
+            self.controls.set_fullscreen_state(False)
             if self.cursor_hidden:
                 self.setCursor(Qt.ArrowCursor)
                 self.cursor_hidden = False
-            self.mouse_idle_timer.start(1500)
+            if self.pref_auto_hide:
+                self.mouse_idle_timer.start(AUTO_HIDE_TIMEOUT_MS)
+            else:
+                self.mouse_idle_timer.stop()

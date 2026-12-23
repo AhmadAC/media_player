@@ -2,7 +2,7 @@
 import json
 import os
 
-from PySide6.QtCore import QByteArray, QTimer
+from PySide6.QtCore import QByteArray, Qt, QTimer
 from PySide6.QtWidgets import QApplication
 from side_panels import resolve_cross_platform_path
 
@@ -43,8 +43,20 @@ class PlayerSettingsManager:
         screens = QApplication.screens()
         window_in_bounds = any(s.availableGeometry().intersects(player.geometry()) for s in screens)
 
-        if not geometry_restored or not window_in_bounds or ui_data.get("is_maximized", True):
-            player.showMaximized()
+        if not geometry_restored or not window_in_bounds:
+            primary = QApplication.primaryScreen()
+            if primary:
+                avail = primary.availableGeometry()
+                w = max(800, int(avail.width() * 0.8))
+                h = max(600, int(avail.height() * 0.8))
+                x = avail.x() + (avail.width() - w) // 2
+                y = avail.y() + (avail.height() - h) // 2
+                player.setGeometry(x, y, w, h)
+
+        player.setWindowState(
+            (player.windowState() & ~(Qt.WindowMinimized | Qt.WindowFullScreen))
+            | Qt.WindowMaximized
+        )
 
         player.is_programmatic_ui_change = True
         player.slideshow_dock.setVisible(player.pref_slideshow_visible)
